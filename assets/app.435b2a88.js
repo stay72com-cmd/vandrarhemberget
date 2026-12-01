@@ -138,11 +138,21 @@
     };
 
     /* Kalendern. En dag är alltid midnatt UTC, så att sommartid aldrig flyttar ett datum. */
-    const forst = somTal(idag());
-    const sist = Date.UTC(new Date(forst).getUTCFullYear(), new Date(forst).getUTCMonth() + 18, new Date(forst).getUTCDate());
     const manadFor = (v) => new Date(v).getUTCFullYear() * 12 + new Date(v).getUTCMonth();
-    const forstaManad = manadFor(forst);
-    const sistaManad = manadFor(sist);
+    /* Samma regler som bokningssidan i appen: tidigast i morgon, och incheckning högst så långt fram
+       som appen tar emot bokningar. Längre vistelser och större sällskap blir en förfrågan.
+       Räknas om när kalendern öppnas och när formuläret skickas, så att en sida som stått öppen
+       över midnatt inte låter i dag väljas. */
+    let forst, sist, forstIn, sistIn, forstaManad, sistaManad;
+    const friska = () => {
+      forst = somTal(idag());
+      sist = Date.UTC(new Date(forst).getUTCFullYear(), new Date(forst).getUTCMonth() + 18, new Date(forst).getUTCDate());
+      forstIn = forst + (info.dagarFore || 0) * DYGN;
+      sistIn = Math.min(sist - MINST, info.dagarFramat ? forst + info.dagarFramat * DYGN : Infinity);
+      forstaManad = manadFor(forst);
+      sistaManad = manadFor(sist);
+    };
+    friska();
     const veckodag = (v) => (new Date(v).getUTCDay() + 6) % 7; /* måndag = 0 */
 
     const format = (val) => new Intl.DateTimeFormat(lok, { timeZone: 'UTC', ...val });
@@ -176,7 +186,7 @@
     let slut = NaN;
     let lage = 'start'; /* vilket datum nästa klick i kalendern väljer */
     let forhand = NaN; /* dagen som pekaren eller fokus står på medan utcheckningen väljs */
-    let fokusdag = forst; /* dagen som nås med tabb */
+    let fokusdag = forstIn; /* dagen som nås med tabb */
     let visad = forstaManad; /* första månaden som syns */
     let oppnare = null;
     let uppdatera = () => {}; /* sätts längre ner, när förslagen finns */
@@ -226,7 +236,7 @@
         const v = somTal(knapp.dataset.dag);
         const mellan = finns(start) && finns(till) && v > start && v < till;
         const forKort = lage === 'slut' && finns(start) && v > start && v - start < MINST;
-        knapp.disabled = v < forst || v > sist;
+        knapp.disabled = v < forstIn || v > sist || (lage !== 'slut' && v > sistIn);
         knapp.classList.toggle('ar-start', v === start);
         knapp.classList.toggle('ar-kopplad', v === start && finns(till) && till > start);
         knapp.classList.toggle('ar-slut', v === slut);
@@ -241,8 +251,9 @@
         if (v === forst) knapp.setAttribute('aria-current', 'date');
         knapp.tabIndex = v === fokusdag ? 0 : -1;
       });
-      /* Någon dag ska alltid gå att nå med tabb, även efter bläddring. */
-      if (!hitta('.dag[tabindex="0"]', manader)) {
+      /* Någon dag som går att välja ska alltid gå att nå med tabb, även efter bläddring. */
+      if (!hitta('.dag[tabindex="0"]:not(:disabled)', manader)) {
+        hittaAlla('.dag[tabindex="0"]', manader).forEach((k) => (k.tabIndex = -1));
         const valbar = hitta('.dag:not(:disabled)', manader);
         if (valbar) valbar.tabIndex = 0;
       }
@@ -261,7 +272,8 @@
 
     /* Flyttar fokus till en dag och bläddrar dit om månaden inte syns. */
     const fokusera = (v) => {
-      fokusdag = Math.min(sist, Math.max(forst, v));
+      /* Bara dagar som går att välja i läget: incheckning högst sistIn, utcheckning högst sist. */
+      fokusdag = Math.min(lage === 'slut' ? sist : sistIn, Math.max(forstIn, v));
       const m = manadFor(fokusdag);
       if (m < visad || m > visad + antalManader() - 1) {
         visad = m < visad ? m : m - antalManader() + 1;
@@ -309,10 +321,16 @@
     };
 
     const oppna = (onskat, knapp) => {
+      friska();
+      if (finns(start) && start < forstIn) {
+        start = NaN;
+        slut = NaN;
+        skriv();
+      }
       lage = onskat === 'slut' && finns(start) ? 'slut' : 'start';
       oppnare = knapp || knappar[lage];
-      const mal = lage === 'slut' ? (finns(slut) ? slut : start + MINST) : finns(start) ? start : forst;
-      fokusdag = Math.min(sist, Math.max(forst, mal));
+      const mal = lage === 'slut' ? (finns(slut) ? slut : start + MINST) : finns(start) ? start : forstIn;
+      fokusdag = Math.min(lage === 'slut' ? sist : sistIn, Math.max(forstIn, mal));
       /* Visa månaden där vistelsen börjar, men alltid den dag som får fokus. */
       visad = manadFor(finns(start) ? start : fokusdag);
       if (manadFor(fokusdag) > visad + antalManader() - 1) visad = manadFor(fokusdag) - antalManader() + 1;
@@ -336,8 +354,8 @@
         stang(true);
         return;
       }
-      /* Ny incheckning. Så sent att ingen utcheckning ryms går inte att välja. */
-      if (v > sist - MINST) return;
+      /* Ny incheckning. Så sent att ingen utcheckning ryms, eller längre fram än appen bokar, går inte att välja. */
+      if (v < forstIn || v > sistIn) return;
       start = v;
       if (finns(slut) && slut - start < MINST) slut = NaN;
       lage = 'slut';
@@ -414,6 +432,7 @@
       slut = NaN;
       lage = 'start';
       forhand = NaN;
+      fokusdag = Math.min(fokusdag, sistIn);
       skriv(true);
       markera();
     });
@@ -444,6 +463,7 @@
     const baddar = rum.enkel.antal + 2 * rum.dubbel.antal;
     const antalRum = rum.enkel.antal + rum.dubbel.antal;
     const flestGaster = Number(gaster.max) || 500;
+    const flestRum = info.maxRum || antalRum; /* fler rum än så i en bokning blir en förfrågan */
     const svar = hitta('[data-bokning-svar]', formular);
     const fel = hitta('[data-bokning-fel]', svar);
     const ett = hitta('[data-forslag-ett]', svar);
@@ -468,9 +488,9 @@
       const delade = Math.min(rum.dubbel.antal, Math.floor(n / 2));
       const egna = Math.min(rum.enkel.antal, n);
       return {
-        dela: n <= baddar ? { enkel: n - 2 * delade, dubbel: delade } : null,
+        dela: n <= baddar && n - delade <= flestRum ? { enkel: n - 2 * delade, dubbel: delade } : null,
         /* Räcker inte enkelrummen får resten var sitt tvåbäddsrum. */
-        eget: n <= antalRum ? { enkel: egna, dubbel: n - egna } : null,
+        eget: n <= Math.min(antalRum, flestRum) ? { enkel: egna, dubbel: n - egna } : null,
       };
     };
     const rumstext = (f) =>
@@ -481,7 +501,7 @@
         .filter(([antal]) => antal)
         .map(([antal, text]) => antalText(text, antal))
         .join(' + ');
-    /* Samma uträkning som Stay72: varje rum för sig, avrundat till hela kronor. */
+    /* Samma uträkning som bokningssidan i appen: varje rum för sig, avrundat till hela kronor. */
     const pristext = (f, natter) => {
       if (!natter) return t.perNatt.replace('{pris}', tal.format(f.enkel * rum.enkel.pris + f.dubbel * rum.dubbel.pris));
       const rabatt = natter >= info.rabattFran;
@@ -490,8 +510,10 @@
         .replace('{natter}', antalText(t.natter, natter))
         .replace('{pris}', tal.format(f.enkel * perRum(rum.enkel.pris) + f.dubbel * perRum(rum.dubbel.pris)));
     };
-    const adress = (antal, ankare) =>
-      `${info.stay72}?check_in_date=${somText(start)}&check_out_date=${somText(slut)}&guests=${antal}${ankare || ''}`;
+    /* Bokningssidan i vandrarhemmets egen app får datum, antal gäster, språk och rumsval. */
+    const adress = (antal, forfragan) =>
+      `${forfragan ? info.forfragan : info.sida}?check_in_date=${somText(start)}&check_out_date=${somText(slut)}&guests=${antal}&lang=${encodeURIComponent(info.sprak)}&val=${rumsval}`;
+    const rumsvalFalt = hitta('[data-rumsval-falt]', formular);
 
     uppdatera = (lasUpp) => {
       const n = antalGaster();
@@ -517,24 +539,26 @@
       }
 
       const fleraRum = !!valt && valt.enkel + valt.dubbel > 1;
-      stort.hidden = !!valt;
-      offertnot.hidden = !!valt;
+      /* Längre vistelser än appen bokar blir en förfrågan, liksom sällskap som behöver fler rum. */
+      const forfragan = !valt || (!!info.maxNatter && natter > info.maxNatter);
+      stort.hidden = !(!valt && n > baddar);
+      offertnot.hidden = !forfragan;
       flera.hidden = !fleraRum;
-      /* Stay72 tar emot en förfrågan först när inget enskilt rum rymmer sällskapet: tre eller fler. */
+      /* Förfrågan erbjuds när sällskapet behöver flera rum. */
       offertlank.hidden = !(fleraRum && n >= 3);
-      offertlank.href = natter ? adress(n, '#forfragan-general') : info.stay72;
+      offertlank.href = natter ? adress(n, true) : `${info.forfragan}?guests=${n}&lang=${encodeURIComponent(info.sprak)}`;
+      if (rumsvalFalt) rumsvalFalt.value = rumsval;
 
-      /* Ett rum: sök med antalet gäster. Flera rum bokas ett i taget: tvåbäddsrum om
-         alla ska dela, annars alla rum. Ryms sällskapet inte: förfrågan med hela antalet. */
-      mal = valt ? { gaster: valt.enkel ? 1 : 2, forfragan: false } : { gaster: n, forfragan: true };
-      knapptext.textContent = valt ? knapptexter.boka : knapptexter.offert;
+      /* Bokningssidan föreslår rum för hela sällskapet. Ryms det inte: förfrågan med hela antalet. */
+      mal = { gaster: n, forfragan };
+      knapptext.textContent = forfragan ? knapptexter.offert : knapptexter.boka;
       stegknappar.forEach((knapp) => {
         const steg = Number(knapp.dataset.gasterSteg);
         knapp.setAttribute('aria-disabled', String(steg < 0 ? n <= 1 : n >= flestGaster));
       });
       if (natter) visa(fel, '');
 
-      const upplast = valt ? `${rumstext(valt)}, ${pristext(valt, natter)}` : stort.textContent;
+      const upplast = valt ? `${rumstext(valt)}, ${pristext(valt, natter)}` : (n > baddar ? stort : offertnot).textContent;
       if (lasUpp && las.textContent !== upplast) las.textContent = upplast;
     };
 
@@ -565,7 +589,14 @@
     };
     formular.addEventListener('submit', (h) => {
       h.preventDefault();
-      if (harDatum()) window.location.assign(adress(mal.gaster, mal.forfragan ? '#forfragan-general' : ''));
+      /* Har dagen hunnit gå sedan datumen valdes gäller inte incheckningen längre: välj igen. */
+      friska();
+      if (finns(start) && start < forstIn) {
+        start = NaN;
+        slut = NaN;
+        skriv(true);
+      }
+      if (harDatum()) window.location.assign(adress(mal.gaster, mal.forfragan));
     });
     offertlank.addEventListener('click', (h) => {
       if (!harDatum()) h.preventDefault();
@@ -599,9 +630,10 @@
 
     /* Läser fälten, också när besökaren backar hit från bokningssidan och de redan är ifyllda. */
     const lasIn = () => {
+      friska();
       start = somTal(inn.value);
       slut = somTal(ut.value);
-      if (!finns(start) || start < forst || start > sist - MINST) start = NaN;
+      if (!finns(start) || start < forstIn || start > sistIn) start = NaN;
       if (!finns(start) || !finns(slut) || slut - start < MINST || slut > sist) slut = NaN;
       const markerat = hitta('input:checked', valruta);
       if (markerat) rumsval = markerat.value;
@@ -784,19 +816,4 @@
     }
   }
 
-  /* Listan över alla rum hämtas från Stay72 först när den fälls ut. */
-  const allaRum = hitta('[data-alla-rum]');
-  if (allaRum && info.stay72Skript) {
-    allaRum.addEventListener('toggle', () => {
-      if (!allaRum.open || allaRum.dataset.hamtad) return;
-      allaRum.dataset.hamtad = 'ja';
-      const skript = d.createElement('script');
-      skript.src = info.stay72Skript;
-      skript.async = true;
-      skript.setAttribute('data-stay72-page', info.stay72);
-      skript.setAttribute('data-view', 'objects');
-      skript.setAttribute('data-title', t.allaTitel || '');
-      hitta('[data-alla-rum-plats]', allaRum).appendChild(skript);
-    });
-  }
 })();
