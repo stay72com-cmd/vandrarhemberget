@@ -189,6 +189,7 @@
     let fokusdag = forstIn; /* dagen som nås med tabb */
     let visad = forstaManad; /* första månaden som syns */
     let oppnare = null;
+    let kortvarning = false; /* raden under kalendern säger just nu att dagen under pekaren ger för kort vistelse */
     let uppdatera = () => {}; /* sätts längre ner, när förslagen finns */
 
     const ritaManad = (m) => {
@@ -209,7 +210,9 @@
         const knapp = el('button', 'dag', nr);
         knapp.type = 'button';
         knapp.dataset.dag = somText(v);
-        knapp.setAttribute('aria-label', helDag.format(v));
+        knapp.dataset.namn = helDag.format(v);
+        knapp.dataset.kol = veckodag(v);
+        knapp.setAttribute('aria-label', knapp.dataset.namn);
         if (nr === 1) knapp.style.gridColumnStart = veckodag(v) + 1;
         dagar.append(knapp);
       }
@@ -245,6 +248,10 @@
         knapp.classList.toggle('ar-forhandsslut', !finns(slut) && v === forhand);
         knapp.classList.toggle('ar-kort', forKort);
         knapp.classList.toggle('ar-idag', v === forst);
+        /* En dag som ger för kort vistelse säger varför («Minst 2 nätter») i en liten ruta vid dagen. */
+        if (forKort) knapp.dataset.tips = t.minst;
+        else delete knapp.dataset.tips;
+        knapp.setAttribute('aria-label', forKort ? `${knapp.dataset.namn}, ${t.minst}` : knapp.dataset.namn);
         knapp.setAttribute('aria-pressed', String(v === start || v === slut));
         if (forKort) knapp.setAttribute('aria-disabled', 'true');
         else knapp.removeAttribute('aria-disabled');
@@ -381,6 +388,11 @@
         forhand = ny;
         markera();
       }
+      /* Står pekaren eller fokus på en dag som ger för kort vistelse sägs det också i raden under kalendern. */
+      const forKort = lage === 'slut' && finns(start) && !finns(slut) && finns(v) && v > start && v - start < MINST;
+      if (forKort) visaTips(t.felMinst);
+      else if (kortvarning) visaTips();
+      kortvarning = forKort;
     };
     manader.addEventListener('pointerover', forhandsvisa);
     manader.addEventListener('focusin', forhandsvisa);
@@ -388,7 +400,10 @@
       if (finns(forhand)) {
         forhand = NaN;
         markera();
+      } else if (kortvarning) {
+        visaTips();
       }
+      kortvarning = false;
     });
 
     datum.addEventListener('keydown', (h) => {
@@ -501,12 +516,19 @@
         .filter(([antal]) => antal)
         .map(([antal, text]) => antalText(text, antal))
         .join(' + ');
-    /* Samma uträkning som bokningssidan i appen: varje rum för sig, avrundat till hela kronor. */
+    /* Samma uträkning som bokningssidan i appen: varje rum för sig, avrundat till hela kronor. Rabatten har
+       två steg, veckorabatt och månadsrabatt för längre vistelser: den större gäller, aldrig båda. */
+    const rabattFor = (natter) => {
+      const vecka = info.rabatt > 0 && natter >= info.rabattFran ? info.rabatt : 0;
+      const manad = info.manadsrabatt > 0 && natter >= info.manadsrabattFran ? info.manadsrabatt : 0;
+      if (manad > 0 && manad >= vecka) return { procent: manad, text: t.vistelseManadsrabatt };
+      return vecka > 0 ? { procent: vecka, text: t.vistelseRabatt } : { procent: 0, text: t.vistelse };
+    };
     const pristext = (f, natter) => {
       if (!natter) return t.perNatt.replace('{pris}', tal.format(f.enkel * rum.enkel.pris + f.dubbel * rum.dubbel.pris));
-      const rabatt = natter >= info.rabattFran;
-      const perRum = (pris) => Math.round((natter * pris * (rabatt ? 100 - info.rabatt : 100)) / 100);
-      return (rabatt ? t.vistelseRabatt : t.vistelse)
+      const rabatt = rabattFor(natter);
+      const perRum = (pris) => Math.round((natter * pris * (100 - rabatt.procent)) / 100);
+      return rabatt.text
         .replace('{natter}', antalText(t.natter, natter))
         .replace('{pris}', tal.format(f.enkel * perRum(rum.enkel.pris) + f.dubbel * perRum(rum.dubbel.pris)));
     };
